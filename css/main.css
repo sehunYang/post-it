@@ -87,6 +87,8 @@ h2{font-size:clamp(1.6rem,3vw,2.4rem);margin:.4rem 0 .5rem}
 .composer textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
 .composer-bar{display:flex;align-items:center;gap:1rem;margin-top:.9rem}
 .composer-bar .sim-actions{margin-left:auto}
+.composer-option{display:inline-flex;align-items:center;gap:.4rem;margin-top:.7rem;font-size:.82rem;cursor:pointer}
+.composer-option input{accent-color:var(--accent)}
 #counter{font-size:.88rem}
 .composer.is-dragover{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--accent-soft) 45%,var(--surface))}
 .composer.is-busy textarea{opacity:.6}

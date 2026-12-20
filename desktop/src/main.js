@@ -11,6 +11,7 @@ const settings = require("./settings");
 const { startLoginServer } = require("./auth-server");
 const { createStorage } = require("./storage");
 const clip = require("./clip");
+const updater = require("./updater");
 
 /* ---------- 실행 환경 ---------- */
 // E2E 테스트는 격리된 사용자 폴더와 에뮬레이터를 씁니다. 설치본은 이 스위치들을 무시합니다.
@@ -45,6 +46,8 @@ let hovered = false;
 let hoverTimer = null;
 let loginServer = null;
 let quitting = false;
+let updates = null;   // 자동 업데이트 (설치본만. updater.js)
+let transfers = 0;    // 지금 올리거나 받는 중인 파일 작업 수
 
 /* ---------- 자동 시작 ---------- */
 function loginItemOptions(extra = {}) {
@@ -64,6 +67,17 @@ function setAutostart(enabled) {
   app.setLoginItemSettings(loginItemOptions({ openAtLogin: enabled, enabled }));
   settings.set({ autostart: enabled });
   refreshTray();
+}
+
+/**
+ * 새 버전을 덮어 설치하면 이전 버전의 제거 프로그램이 자동 실행 등록을 지워 버립니다.
+ * 켜 두기로 한 사람인데 등록이 통째로 사라졌으면 다시 등록합니다.
+ * (작업 관리자에서 "사용 안 함" 으로 바꾼 경우는 항목이 남아 있으므로 건드리지 않습니다.)
+ */
+function repairAutostart() {
+  if (settings.get().autostart !== true) return;
+  const { launchItems = [] } = app.getLoginItemSettings(loginItemOptions());
+  if (!launchItems.some((item) => item.name === LOGIN_ITEM_NAME)) setAutostart(true);
 }
 
 /* ---------- 위젯 창 ---------- */
@@ -229,8 +243,28 @@ function buildTrayMenu() {
     { label: "웹앱 열기", click: () => shell.openExternal(WEB_APP_URL) },
     { label: "로그아웃", click: () => alive() && win.webContents.send("auth:signout") },
     { type: "separator" },
+    updateMenuItem(),
     { label: "종료", click: () => { quitting = true; app.quit(); } }
   ]);
+}
+
+/** 트레이 메뉴의 버전 줄. 눌러서 바로 확인하거나, 받아 둔 새 버전을 지금 설치할 수 있습니다. */
+function updateMenuItem() {
+  const version = `버전 ${app.getVersion()}`;
+  if (!updates) return { label: version, enabled: false };
+  const state = updates.state();
+  switch (state.kind) {
+    case "checking":
+      return { label: `${version} · 새 버전 확인 중…`, enabled: false };
+    case "downloading":
+      return { label: `${version} · 새 버전 ${state.version} 받는 중… ${state.percent}%`, enabled: false };
+    case "ready":
+      return { label: `새 버전 ${state.version} 설치하고 다시 시작`, click: () => updates.installNow() };
+    case "latest":
+      return { label: `${version} · 최신 버전입니다`, click: () => updates.check() };
+    default:
+      return { label: `${version} · 업데이트 확인`, click: () => updates.check() };
+  }
 }
 
 function refreshTray() {
@@ -277,13 +311,18 @@ ipcMain.handle("clipboard:write", async (_e, text) => {
 // 진행 상황("올리는 중… 1/3")은 요청한 화면에만 알립니다.
 const storage = createStorage({ emulator: EMULATOR });
 const progressTo = (sender) => (progress) => { if (!sender.isDestroyed()) sender.send("files:progress", progress); };
+// 주고받는 동안에는 업데이트 설치가 끼어들지 않도록 세어 둡니다.
+const transferring = (work) => {
+  transfers++;
+  return work.finally(() => { transfers--; });
+};
 ipcMain.handle("clip:save", (e, req) =>
-  clip.saveClipboard(storage, req, progressTo(e.sender)).catch(clip.toFailure));
+  transferring(clip.saveClipboard(storage, req, progressTo(e.sender)).catch(clip.toFailure)));
 ipcMain.handle("files:save-dropped", (e, req) =>
-  clip.saveDropped(storage, req, progressTo(e.sender)).catch(clip.toFailure));
+  transferring(clip.saveDropped(storage, req, progressTo(e.sender)).catch(clip.toFailure)));
 ipcMain.handle("clip:discard", (_e, req) => clip.discard(storage, req));
 ipcMain.handle("files:copy", (e, req) =>
-  clip.copyFiles(storage, req, progressTo(e.sender)).then(() => ({ kind: "ok" }), clip.toFailure));
+  transferring(clip.copyFiles(storage, req, progressTo(e.sender)).then(() => ({ kind: "ok" }), clip.toFailure)));
 
 ipcMain.handle("widget:hide", () => hideWidget());
 // 접으면 창을 윗줄 높이로 줄입니다. 위쪽 모서리는 그대로라 아래로만 접히고 펼쳐집니다.
@@ -320,9 +359,19 @@ app.whenReady().then(() => {
   // 처음 실행할 때 한 번 자동 시작을 켭니다. 이후에는 사용자가 트레이에서 고른 대로 둡니다.
   // (개발 실행은 테스트할 때만)
   if (settings.get().autostart === undefined && (!DEV || E2E)) setAutostart(true);
+  else if (!DEV) repairAutostart();
   createTray();
   createWindow();
-  if (!process.argv.includes("--autostart") && !settings.get().visible) showWidget();
+  // 자동 시작(--autostart)과 업데이트 뒤 다시 뜬 경우(--updated)에는 숨겨 둔 위젯을 굳이 꺼내지 않습니다.
+  const quiet = process.argv.includes("--autostart") || process.argv.includes("--updated");
+  if (!quiet && !settings.get().visible) showWidget();
+
+  // 새 버전은 뒤에서 받아 두었다가, 위젯에 글을 쓰거나 파일을 주고받는 중이 아닐 때 설치합니다.
+  updates = updater.start({
+    isBusy: () => transfers > 0 || (alive() && win.isFocused()),
+    onState: refreshTray
+  });
+  refreshTray();
 });
 
 // 창이 숨겨져도 트레이에서 계속 삽니다.

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.widget.PopupMenu
 import android.widget.Toast
@@ -30,10 +31,12 @@ import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.ValueEventListener
 import com.google.firebase.storage.StorageException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kr.ai.shy.postit.databinding.ActivityMainBinding
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
@@ -228,14 +231,17 @@ class MainActivity : AppCompatActivity() {
     private var updateChecked = false
 
     private fun setUpUpdateBanner() {
-        binding.btnUpdate.setOnClickListener {
-            runCatching {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Update.DOWNLOAD_URL)))
-            }
-        }
+        binding.btnUpdate.setOnClickListener { latestVersion?.let(::startUpdate) }
     }
 
-    /** 화면이 살아 있는 동안 한 번만 확인합니다. 실패하면 배너를 그냥 숨겨 둡니다. */
+    private var latestVersion: String? = null
+    private var updating = false
+
+    /**
+     * 화면이 살아 있는 동안 한 번만 확인합니다. 실패하면 배너를 그냥 숨겨 둡니다.
+     * 새 버전이 있으면 배너를 띄우고, 그 버전을 처음 본 것이면 바로 받아서 설치 화면까지 갑니다.
+     * (설치를 취소했다면 다음부터는 배너의 "업데이트" 를 눌러야 진행합니다.)
+     */
     private fun checkUpdate() {
         if (updateChecked) return
         updateChecked = true
@@ -245,8 +251,42 @@ class MainActivity : AppCompatActivity() {
                 binding.updateBanner.visibility = View.GONE
                 return@launch
             }
+            latestVersion = latest
             binding.updateText.text = getString(R.string.update_available, latest)
             binding.updateBanner.visibility = View.VISIBLE
+
+            val prefs = getSharedPreferences("postit.update", Context.MODE_PRIVATE)
+            if (prefs.getString("offered", null) != latest) {
+                prefs.edit().putString("offered", latest).apply()
+                startUpdate(latest)
+            }
+        }
+    }
+
+    /** 새 APK 를 받아 시스템 설치 화면으로 넘깁니다. 받는 동안 배너에 진행 상황을 보여 줍니다. */
+    private fun startUpdate(version: String) {
+        if (updating) return
+        updating = true
+        binding.btnUpdate.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val apk = Update.download(applicationContext) { percent ->
+                    runOnUiThread {
+                        binding.updateText.text = getString(R.string.update_downloading, version, percent.coerceAtLeast(0))
+                    }
+                }
+                binding.updateText.text = getString(R.string.update_installing, version)
+                Update.install(applicationContext, apk)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Log.w(NoteFiles.TAG, "update failed", t)
+                Toast.makeText(this@MainActivity, R.string.update_failed, Toast.LENGTH_LONG).show()
+            } finally {
+                updating = false
+                binding.btnUpdate.isEnabled = true
+                // 설치가 끝나면 앱이 새 버전으로 다시 뜹니다. 취소했거나 실패했으면 배너가 그대로 남습니다.
+                binding.updateText.text = getString(R.string.update_available, version)
+            }
         }
     }
 
@@ -290,8 +330,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun syncWidget() {
         lifecycleScope.launch {
-            Repo.syncWidgetState(applicationContext)
+            val state = Repo.syncWidgetState(applicationContext)
             PostItWidget.renderAll(applicationContext)
+            // 고정된 글이 사진·파일이면 미리 받아 둡니다(위젯을 눌렀을 때 바로 복사되게).
+            NoteFiles.prefetch(applicationContext, state)
         }
     }
 
@@ -309,6 +351,9 @@ class MainActivity : AppCompatActivity() {
         binding.list.adapter = adapter
     }
 
+    /** 지금 목록 맨 위에 있는 글. 바뀌면(새 글·새로 고정) 맨 위로 올려 보여 줍니다. */
+    private var topId: String? = null
+
     private fun render() {
         // 선택해 둔 글이 다른 기기에서 지워졌을 수 있으므로 실제 목록과 맞춥니다.
         if (selectionMode) {
@@ -319,7 +364,11 @@ class MainActivity : AppCompatActivity() {
         val rows = notes
             .map { NoteRow(it, it.id == pinnedId, selectionMode, it.id in selectedIds) }
             .sortedByDescending { it.pinned }
-        adapter.submitList(rows)
+        // 새 글은 맨 위에 끼어드는데, 목록은 보던 자리를 지키므로 그냥 두면 새 글이 화면 위로 숨습니다.
+        val top = rows.firstOrNull()?.note?.id
+        val topChanged = top != null && top != topId
+        topId = top
+        adapter.submitList(rows) { if (topChanged) binding.list.scrollToPosition(0) }
         binding.empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
     }
 
@@ -416,6 +465,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnSave.setOnClickListener { save() }
         binding.btnCancelEdit.setOnClickListener { cancelEdit() }
         binding.btnAttach.setOnClickListener { pickFiles.launch(arrayOf("*/*")) }
+        binding.checkOriginal.isChecked = NoteFiles.keepOriginal(this)
+        binding.checkOriginal.setOnCheckedChangeListener { _, checked -> NoteFiles.setKeepOriginal(this, checked) }
     }
 
     /** 고른 파일들을 하나의 파일 글로 올립니다. 올리는 동안 버튼에 진행 상황을 보여 줍니다. */
@@ -425,8 +476,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnAttach.setText(R.string.uploading)
         lifecycleScope.launch {
             try {
-                Repo.addFileNote(applicationContext, uid, uris) { done, total ->
-                    binding.btnAttach.text = getString(R.string.uploading_progress, done, total)
+                Repo.addFileNote(applicationContext, uid, uris) { p ->
+                    binding.btnAttach.text =
+                        if (p.totalFiles > 1) getString(R.string.uploading_progress, p.doneFiles, p.totalFiles, p.percent)
+                        else getString(R.string.uploading_percent, p.percent)
                 }
                 toast(R.string.saved)
             } catch (t: Throwable) {
@@ -496,9 +549,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun copyToClipboard(note: Note) {
         if (note.isFileNote) {
-            withFiles(note) { uris ->
+            withLocalFiles(note) { locals ->
+                val clip = NoteFiles.copyClip(applicationContext, getString(R.string.app_name), note.files, locals)
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(NoteFiles.clipOf(this, getString(R.string.app_name), uris))
+                cm.setPrimaryClip(clip)
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) toast(R.string.copied)
             }
             return
@@ -518,25 +572,38 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * 파일 글의 파일들을 기기에 받아 두고(이미 있으면 그대로) content:// 주소로 [block] 을 부릅니다.
-     * 오래 걸리면 "받는 중…" 을 띄우고, 받지 못하면 전에 받아 둔 파일이라도 씁니다.
+     * 오래 걸리면 화면 아래에 진행 상황을 띄우고, 받지 못하면 전에 받아 둔 파일이라도 씁니다.
      */
-    private fun withFiles(note: Note, block: (List<Uri>) -> Unit) {
+    private fun withFiles(note: Note, block: (List<Uri>) -> Unit) =
+        withLocalFiles(note) { block(NoteFiles.contentUris(applicationContext, it)) }
+
+    /** [withFiles] 와 같되, 받아 둔 파일 자체를 [block] 에 넘깁니다. */
+    private fun withLocalFiles(note: Note, block: suspend (List<File>) -> Unit) {
         lifecycleScope.launch {
+            var percent = 0
             val slow = launch {
-                delay(700)
-                toast(R.string.downloading)
+                delay(400)
+                binding.status.text = getString(R.string.downloading_percent, percent)
+                binding.status.visibility = View.VISIBLE
             }
             val locals = try {
-                runCatching { NoteFiles.download(applicationContext, note.id, note.files) }.getOrNull()
-                    ?: NoteFiles.cached(applicationContext, note.id, note.files)
+                runCatching {
+                    NoteFiles.download(applicationContext, note.id, note.files) {
+                        percent = it
+                        if (binding.status.visibility == View.VISIBLE) {
+                            binding.status.text = getString(R.string.downloading_percent, it)
+                        }
+                    }
+                }.getOrNull() ?: NoteFiles.cached(applicationContext, note.id, note.files)
             } finally {
                 slow.cancel()
+                binding.status.visibility = View.GONE
             }
             if (locals == null) {
                 Toast.makeText(this@MainActivity, R.string.files_download_failed, Toast.LENGTH_LONG).show()
                 return@launch
             }
-            block(NoteFiles.contentUris(applicationContext, locals))
+            block(locals)
         }
     }
 

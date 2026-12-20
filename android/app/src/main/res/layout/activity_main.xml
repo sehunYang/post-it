@@ -333,6 +333,17 @@
                     app:backgroundTint="@color/accent"
                     app:cornerRadius="999dp" />
             </LinearLayout>
+
+            <!-- 사진은 기본으로 줄여서 올립니다(빠름). 원본이 필요할 때만 켭니다. -->
+            <CheckBox
+                android:id="@+id/check_original"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginTop="2dp"
+                android:minHeight="0dp"
+                android:text="@string/keep_original"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <TextView
@@ -370,6 +381,23 @@
                 android:paddingEnd="16dp"
                 android:paddingBottom="24dp"
                 android:scrollbars="vertical" />
+
+            <!-- 파일을 받는 동안 목록 아래쪽에 뜨는 진행 표시 -->
+            <TextView
+                android:id="@+id/status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="28dp"
+                android:background="@drawable/chip_bg"
+                android:elevation="6dp"
+                android:paddingStart="20dp"
+                android:paddingTop="12dp"
+                android:paddingEnd="20dp"
+                android:paddingBottom="12dp"
+                android:textColor="@color/text"
+                android:textSize="14sp"
+                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/empty"

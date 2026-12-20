@@ -20,7 +20,10 @@
 
     <!-- 새 버전 알림 -->
     <string name="update_available">새 버전 %1$s 이 나왔습니다.</string>
-    <string name="update_download">내려받기</string>
+    <string name="update_download">업데이트</string>
+    <string name="update_downloading">새 버전 %1$s 받는 중… %2$d%%</string>
+    <string name="update_installing">새 버전 %1$s 설치하는 중…</string>
+    <string name="update_failed">업데이트하지 못했습니다. 잠시 뒤 다시 해 주세요.</string>
 
     <string name="composer_label">새로 적기</string>
     <string name="composer_hint">옮기고 싶은 말을 여기에 적으세요.</string>
@@ -73,8 +76,15 @@
     <!-- 사진·파일 공유 (docs/FILES.md) -->
     <string name="attach">사진·파일 첨부</string>
     <string name="uploading">올리는 중…</string>
-    <string name="uploading_progress">올리는 중… %1$d/%2$d</string>
+    <string name="uploading_progress">올리는 중… %1$d/%2$d · %3$d%%</string>
+    <string name="uploading_percent">올리는 중… %1$d%%</string>
     <string name="downloading">받는 중…</string>
+    <string name="downloading_percent">받는 중… %1$d%%</string>
+    <string name="checking_latest">최신 글 가져오는 중…</string>
+    <string name="saving">저장하는 중…</string>
+    <string name="keep_original">사진 원본으로 올리기 (느림)</string>
+    <string name="widget_syncing">동기화 중…</string>
+    <string name="widget_footer">%1$s · 눌러서 복사</string>
     <string name="action_share">공유</string>
     <string name="share_files_title">파일 공유</string>
     <string name="files_none">올릴 파일이 없습니다.</string>
@@ -91,6 +101,8 @@
     <string name="files_many">파일 %1$d개 · %2$s 외 %3$d개</string>
     <string name="file_line">%1$s · %2$s</string>
     <string name="files_denied">파일을 올리지 못했습니다. 파일 하나는 10MB까지 올릴 수 있습니다.</string>
+    <string name="files_download_failed_status">파일을 받지 못했습니다. (오류 %1$d)</string>
+    <string name="files_upload_failed">파일을 올리지 못했습니다. (오류 %1$d)</string>
     <string name="thumb_description">첨부한 사진 미리보기</string>
 
     <!-- google-services.json 이 있으면 그 값이 우선 사용됩니다.

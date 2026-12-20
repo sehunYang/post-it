@@ -20,6 +20,8 @@ const THUMB_SIDE = 320;
 const THUMB_MAX_CHARS = 60000;
 /* 받아 둔 글 폴더를 최근 것부터 이만큼만 남깁니다. */
 const KEEP_RECEIVED = 20;
+/* 한꺼번에 주고받는 파일 수. 하나씩 차례로 하면 파일 수만큼 느려집니다. */
+const PARALLEL = 3;
 const IS_WIN = process.platform === "win32";
 
 /** OS 의 클립보드 형식 이름을 Electron 의 형식 이름으로 */
@@ -233,6 +235,26 @@ async function pickClipboard(uid) {
   return text ? { kind: "text", text } : { kind: "empty" };
 }
 
+/** items 를 PARALLEL 개씩 한꺼번에 work 합니다. 결과는 원래 순서대로, 하나라도 실패하면 그 오류로 끝납니다. */
+async function inParallel(items, work) {
+  const results = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  const lane = async () => {
+    while (!failed && next < items.length) {
+      const i = next++;
+      try {
+        results[i] = await work(items[i], i);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, items.length) }, lane));
+  return results;
+}
+
 /* ---------- Storage 오류 → 알림 ---------- */
 function failure(prefix, err) {
   if (err instanceof UserError) return err;
@@ -292,19 +314,24 @@ async function uploadPicked(storage, picked, { bucket, idToken, uid, noteId }, o
 
   const auth = { bucket, idToken };
   const total = picked.items.length;
-  const files = [];
+  // 올리다 만 것까지 지울 수 있게, 올리기 시작한 경로를 모두 적어 둡니다.
+  const started = [];
+  let files;
+  let done = 0;
+  onProgress({ phase: "upload", done, total });
   try {
-    for (const [i, item] of picked.items.entries()) {
-      onProgress({ phase: "upload", done: i, total });
+    files = await inParallel(picked.items, async (item, i) => {
       const data = item.data || await fs.promises.readFile(item.source);
       // 고른 뒤에 파일이 커졌을 수도 있으니 한 번 더 봅니다.
       if (data.length > maxBytes(uid)) throw new UserError(`${item.name} 은(는) ${formatMB(maxBytes(uid))}를 넘어 올릴 수 없습니다`);
       const p = `users/${uid}/${noteId}/${i}/${item.name}`;
+      started.push(p);
       await storage.upload(auth, p, data, item.type);
-      files.push({ path: p, name: item.name, type: item.type, size: data.length });
-    }
+      onProgress({ phase: "upload", done: ++done, total });
+      return { path: p, name: item.name, type: item.type, size: data.length };
+    });
   } catch (err) {
-    await discard(storage, { ...auth, paths: files.map((f) => f.path) });
+    await discard(storage, { ...auth, paths: started });
     throw failure("올리기 실패", err);
   }
   onProgress({ phase: "upload", done: total, total });
@@ -354,13 +381,14 @@ async function copyFiles(storage, { bucket, idToken, noteId, files } = {}, onPro
     throw new Error("잘못된 요청");
   }
   const dir = path.join(receivedRoot(), noteId);
-  const local = [];
+  let local;
+  let done = 0;
   try {
-    for (const [i, f] of files.entries()) {
+    local = await inParallel(files, async (f, i) => {
       const target = path.join(dir, String(i), localName(f && f.name));
       const st = await fs.promises.stat(target).catch(() => null);
       if (!st || st.size !== f.size) {
-        onProgress({ phase: "download", done: i, total: files.length });
+        onProgress({ phase: "download", done, total: files.length });
         const data = await storage.download({ bucket, idToken }, f.path);
         await fs.promises.mkdir(path.dirname(target), { recursive: true });
         // 받다 끊겨도 반쪽짜리 파일이 남지 않도록 임시 이름으로 받은 뒤 바꿉니다.
@@ -368,8 +396,9 @@ async function copyFiles(storage, { bucket, idToken, noteId, files } = {}, onPro
         await fs.promises.writeFile(tmp, data);
         await fs.promises.rename(tmp, target);
       }
-      local.push(target);
-    }
+      done++;
+      return target;
+    });
   } catch (err) {
     throw failure("받기 실패", err);
   }

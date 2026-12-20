@@ -66,6 +66,7 @@ npm run test:sandbox    # 만든 설치 파일을 Windows 샌드박스에서 설
 | 경로 | 내용 |
 |---|---|
 | `src/main.js` | 창, 트레이, 커서 감지, 자동 실행, 명령줄 |
+| `src/updater.js` | 자동 업데이트 (설치본만. 릴리스의 `latest.yml` 확인 → 받기 → 한가할 때 설치) |
 | `src/storage.js` | Cloud Storage REST (올리기·받기·지우기) |
 | `src/clip.js` | 클립보드 ↔ 사진·파일 (미리보기, 받아 둔 파일, PowerShell) |
 | `src/auth-server.js` | 로그인용 로컬 서버 |
