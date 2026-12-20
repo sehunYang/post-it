@@ -7,11 +7,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.text.format.DateUtils
 import android.view.View
 import android.widget.RemoteViews
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -46,20 +50,23 @@ open class PostItWidget : AppWidgetProvider() {
             PostItWidgetSmall::class.java to R.layout.widget_postit_small
         )
 
-        /** 캐시에 있는 값으로 모든 크기의 위젯을 다시 그립니다. */
-        fun renderAll(context: Context) {
+        /**
+         * 캐시에 있는 값으로 모든 크기의 위젯을 다시 그립니다.
+         * [syncing] 이면 새로 고침을 눌렀다는 것을 바로 알 수 있게 아랫줄에 "동기화 중…" 을 보여 줍니다.
+         */
+        fun renderAll(context: Context, syncing: Boolean = false) {
             val manager = AppWidgetManager.getInstance(context)
             val state = Repo.readCache(context)
 
             for ((provider, layout) in PROVIDERS) {
                 val ids = manager.getAppWidgetIds(ComponentName(context, provider))
                 if (ids.isEmpty()) continue
-                val views = buildViews(context, layout, state)
+                val views = buildViews(context, layout, state, syncing)
                 for (id in ids) manager.updateAppWidget(id, views)
             }
         }
 
-        private fun buildViews(context: Context, layout: Int, state: WidgetState): RemoteViews {
+        private fun buildViews(context: Context, layout: Int, state: WidgetState, syncing: Boolean): RemoteViews {
             val views = RemoteViews(context.packageName, layout)
             views.setViewVisibility(R.id.widget_thumb, View.GONE)
 
@@ -76,7 +83,12 @@ open class PostItWidget : AppWidgetProvider() {
                     // 사진·파일 글은 이름 요약을, 첫 이미지가 있으면 미리보기도 함께 보여 줍니다.
                     val text = if (state.files.isNotEmpty()) NoteFiles.summary(context, state.files) else state.text
                     views.setTextViewText(R.id.widget_text, text)
-                    views.setTextViewText(R.id.widget_footer, relativeTime(state.syncedAt))
+                    // 좁은 위젯은 동기화 시각만, 넓은 위젯은 "눌러서 복사" 안내까지 보여 줍니다.
+                    val time = syncedLabel(state.syncedAt)
+                    val footer = if (layout == R.layout.widget_postit && time.isNotEmpty()) {
+                        context.getString(R.string.widget_footer, time)
+                    } else time
+                    views.setTextViewText(R.id.widget_footer, footer)
                     thumbBitmap(state.thumb)?.let {
                         views.setImageViewBitmap(R.id.widget_thumb, it)
                         views.setViewVisibility(R.id.widget_thumb, View.VISIBLE)
@@ -84,10 +96,12 @@ open class PostItWidget : AppWidgetProvider() {
                 }
             }
 
-            // 본문을 누르면 → 최신 내용을 받아 클립보드로 복사
-            val copy = activityIntent(context, ClipActivity.ACTION_COPY, 1)
-            views.setOnClickPendingIntent(R.id.widget_text, copy)
-            views.setOnClickPendingIntent(R.id.widget_thumb, copy)
+            if (syncing) views.setTextViewText(R.id.widget_footer, context.getString(R.string.widget_syncing))
+
+            // 본문을 누르면 → 최신 내용을 받아 클립보드로 복사. 로그인 전이면 복사할 것이 없으니 앱을 엽니다.
+            val body = if (state.kind == WidgetState.Kind.SIGNED_OUT) openAppIntent(context)
+            else activityIntent(context, ClipActivity.ACTION_COPY, 1)
+            views.setOnClickPendingIntent(R.id.widget_body, body)
             // 클립보드 아이콘을 누르면 → 지금 클립보드 내용을 새 글로 저장 (폰 → 데스크톱)
             views.setOnClickPendingIntent(
                 R.id.widget_save_clip,
@@ -131,15 +145,15 @@ open class PostItWidget : AppWidgetProvider() {
             )
         }
 
-        private fun relativeTime(syncedAt: Long): String {
+        /**
+         * 마지막으로 서버와 맞춘 시각. 위젯은 매분 다시 그려지지 않으므로 "3분 전" 같은 말은
+         * 금세 틀린 말이 됩니다. 그래서 시각 그대로 적습니다. (오늘이 아니면 날짜도 함께)
+         */
+        private fun syncedLabel(syncedAt: Long): String {
             if (syncedAt <= 0L) return ""
-            val minutes = (System.currentTimeMillis() - syncedAt) / 60_000L
-            return when {
-                minutes < 1 -> "방금 동기화"
-                minutes < 60 -> "${minutes}분 전 동기화"
-                minutes < 1440 -> "${minutes / 60}시간 전 동기화"
-                else -> "${minutes / 1440}일 전 동기화"
-            }
+            val sameDay = DateUtils.isToday(syncedAt)
+            val pattern = if (sameDay) "a h:mm" else "M/d a h:mm"
+            return SimpleDateFormat(pattern, Locale.KOREA).format(Date(syncedAt)) + " 동기화"
         }
     }
 
@@ -152,6 +166,7 @@ open class PostItWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == ACTION_REFRESH) {
+            renderAll(context, syncing = true)
             WidgetSyncWorker.runOnce(context)
         }
     }

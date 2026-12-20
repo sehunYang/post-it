@@ -1,56 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  가로로 넓은 위젯(4x2). 위쪽 전부가 "눌러서 복사" 영역이고,
+  아래 한 줄에 동기화 시각과 버튼 셋(클립보드 저장 · 새로 고침 · 앱 열기)이 놓입니다.
+-->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:background="@drawable/widget_bg"
-    android:padding="14dp">
+    android:paddingStart="12dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="6dp"
+    android:paddingBottom="4dp">
 
+    <!-- 본문 — 누르면 복사. 사진 글이면 왼쪽에 미리보기가 붙습니다(평소에는 숨김). -->
     <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical">
-
-        <TextView
-            android:id="@+id/widget_eyebrow"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="@string/eyebrow"
-            android:textColor="@color/accent"
-            android:textSize="10sp"
-            android:textStyle="bold"
-            android:letterSpacing="0.12"
-            android:maxLines="1"
-            android:ellipsize="end" />
-
-        <ImageView
-            android:id="@+id/widget_save_clip"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
-            android:padding="5dp"
-            android:src="@drawable/ic_clipboard_add"
-            android:background="@drawable/widget_body_ripple"
-            android:contentDescription="@string/widget_save_clip" />
-
-        <ImageView
-            android:id="@+id/widget_refresh"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
-            android:padding="5dp"
-            android:src="@drawable/ic_refresh"
-            android:background="@drawable/widget_body_ripple"
-            android:contentDescription="@string/widget_refresh" />
-    </LinearLayout>
-
-    <!-- 본문. 사진 글이면 왼쪽에 미리보기가 붙습니다(평소에는 숨김). -->
-    <LinearLayout
+        android:id="@+id/widget_body"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:layout_marginTop="6dp"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/widget_body_ripple"
         android:orientation="horizontal">
 
         <ImageView
@@ -69,7 +40,8 @@
             android:id="@+id/widget_text"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@drawable/widget_body_ripple"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
             android:text="@string/widget_empty"
             android:textColor="@color/text"
             android:textSize="15sp"
@@ -80,8 +52,7 @@
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_height="40dp"
         android:orientation="horizontal"
         android:gravity="center_vertical">
 
@@ -90,23 +61,38 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
             android:textColor="@color/muted"
-            android:textSize="10sp"
+            android:textSize="11sp"
             android:maxLines="1"
             android:ellipsize="end" />
 
-        <!-- 앱 열기 -->
-        <TextView
+        <ImageView
+            android:id="@+id/widget_save_clip"
+            android:layout_width="44dp"
+            android:layout_height="match_parent"
+            android:scaleType="center"
+            android:src="@drawable/ic_clipboard_add"
+            android:background="@drawable/widget_body_ripple"
+            android:contentDescription="@string/widget_save_clip" />
+
+        <ImageView
+            android:id="@+id/widget_refresh"
+            android:layout_width="44dp"
+            android:layout_height="match_parent"
+            android:scaleType="center"
+            android:src="@drawable/ic_refresh"
+            android:background="@drawable/widget_body_ripple"
+            android:contentDescription="@string/widget_refresh" />
+
+        <ImageView
             android:id="@+id/widget_open"
-            android:layout_width="wrap_content"
-            android:layout_height="28dp"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
-            android:gravity="center"
-            android:background="@drawable/pill_outline"
-            android:text="@string/widget_open"
-            android:textColor="@color/accent"
-            android:textSize="12sp"
-            android:textStyle="bold" />
+            android:layout_width="44dp"
+            android:layout_height="match_parent"
+            android:scaleType="center"
+            android:src="@drawable/ic_open"
+            android:background="@drawable/widget_body_ripple"
+            android:contentDescription="@string/widget_open" />
     </LinearLayout>
 </LinearLayout>

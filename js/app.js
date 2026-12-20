@@ -27,6 +27,14 @@ const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const maxFileBytes = () => (uid === OWNER_UID ? MAX_FILE_BYTES_OWNER : MAX_FILE_BYTES);
 const THUMB_SIDE = 320;
 const THUMB_MAX_CHARS = 60000;
+/* 올리기 전에 사진 줄이기 (docs/FILES.md "사진 줄이기") — 긴 변 2560px · JPEG 85% · 1MB 미만은 그대로 */
+const SHRINK_SIDE = 2560;
+const SHRINK_QUALITY = 0.85;
+const SHRINK_MIN_BYTES = 1024 * 1024;
+const SHRINK_TYPES = new Set(["image/jpeg", "image/heic", "image/heif"]);
+const ORIGINAL_KEY = "postit.uploadOriginal";
+/* 한꺼번에 주고받는 파일 수 */
+const PARALLEL = 3;
 
 const INSTALL_URL = "https://shy.ai.kr/post-it/install/";
 const PHONE_PANEL_KEY = "postit.phonePanel";
@@ -78,6 +86,17 @@ function formatBytes(n) {
 }
 
 const isImage = (file) => /^image\//.test(file.type || "");
+
+/** 내용을 글자로 복사할 수 있는 파일(txt·md·csv 등). 종류를 모르고 올라온 경우가 있어 확장자도 봅니다. */
+const TEXT_TYPES = /^(text\/|application\/(json|xml|x-yaml|yaml)$)/;
+const TEXT_EXTENSIONS = new Set([
+  "txt", "text", "md", "markdown", "csv", "tsv", "log", "json", "xml", "yaml", "yml",
+  "ini", "cfg", "conf", "srt", "smi", "html", "htm", "css", "js", "ts", "py", "java", "kt", "c", "cpp", "h", "sh",
+]);
+const TEXT_COPY_MAX = 512 * 1024;
+const isText = (file) =>
+  (TEXT_TYPES.test(file.type || "") || TEXT_EXTENSIONS.has((file.name.split(".").pop() || "").toLowerCase())) &&
+  !(file.size > TEXT_COPY_MAX);
 
 /** 파일 이름 다듬기 — 세 클라이언트가 같은 규칙을 씁니다(docs/FILES.md). */
 function cleanName(name) {
@@ -346,6 +365,10 @@ function render() {
     } else if (note.files.length === 1 && isImage(note.files[0])) {
       // 브라우저는 그림 한 장만 클립보드에 넣을 수 있습니다. 나머지는 내려받기로.
       foot.appendChild(makeButton("복사", "primary", () => copyImage(note.files[0])));
+      foot.appendChild(makeButton("내려받기", "", () => downloadFiles(note.files)));
+    } else if (note.files.length === 1 && isText(note.files[0])) {
+      // 글자 파일은 내용을 글자로 복사합니다.
+      foot.appendChild(makeButton("복사", "primary", () => copyTextFile(note.files[0])));
       foot.appendChild(makeButton("내려받기", "", () => downloadFiles(note.files)));
     } else {
       foot.appendChild(makeButton("내려받기", "primary", () => downloadFiles(note.files)));
@@ -671,6 +694,51 @@ async function makeThumb(file) {
   return "";
 }
 
+/**
+ * 사진을 긴 변 2560px JPEG 로 줄입니다. 줄일 대상이 아니거나, 브라우저가 못 읽거나(HEIC 등),
+ * 줄여도 득이 없으면 받은 파일을 그대로 돌려줍니다. 사진의 회전(EXIF)은 반영됩니다.
+ */
+async function shrinkPhoto(file) {
+  if (!SHRINK_TYPES.has(file.type) || file.size < SHRINK_MIN_BYTES) return file;
+  try {
+    const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const scale = Math.min(1, SHRINK_SIDE / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", SHRINK_QUALITY));
+    // 이미 충분히 작은 사진이면 다시 압축해 봐야 화질만 잃습니다.
+    if (!blob || blob.size >= file.size * 0.9) return file;
+    const name = /\.jpe?g$/i.test(file.name) ? file.name : file.name.replace(/\.[^.]*$/, "") + ".jpg";
+    return new File([blob], name, { type: "image/jpeg" });
+  } catch (err) {
+    console.warn("사진을 줄이지 못해 원본을 올립니다", err);
+    return file;
+  }
+}
+
+/** [items] 를 [PARALLEL] 개씩 한꺼번에 [work] 합니다. 결과는 원래 순서대로. 하나라도 실패하면 그 오류로 끝납니다. */
+async function inParallel(items, work) {
+  const results = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  const lane = async () => {
+    while (!failed && next < items.length) {
+      const i = next++;
+      try {
+        results[i] = await work(items[i], i);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, items.length) }, lane));
+  return results;
+}
+
 let uploading = false;
 
 /**
@@ -700,28 +768,40 @@ async function uploadFiles(list, { pasted = false } = {}) {
   uploading = true;
   setUploadBusy(true);
   const key = push(ref(db, "users/" + uid + "/notes")).key;
-  const uploaded = [];
+  // 올리다 만 것까지 지울 수 있게, 올리기 시작한 경로를 모두 적어 둡니다.
+  const started = [];
   try {
-    const meta = files.map((f, i) => {
+    const shrink = !$("check-original").checked;
+    let done = 0;
+    const progress = () => {
+      const label = files.length > 1 ? `올리는 중… ${done}/${files.length}` : "올리는 중…";
+      $("btn-attach").textContent = label;
+    };
+    progress();
+
+    // 미리보기는 줄이기 전 원본으로, 올리기와 함께 만듭니다.
+    const firstImage = files.find(isImage);
+    const thumbReady = firstImage ? makeThumb(firstImage) : Promise.resolve("");
+
+    const meta = await inParallel(files, async (original, i) => {
+      const f = shrink ? await shrinkPhoto(original) : original;
       // 스크린샷을 그대로 붙여넣으면 브라우저가 "image.png" 라는 이름을 붙입니다.
       const raw = pasted && f.name === "image.png" && isImage(f) ? pastedImageName() : f.name;
       const name = cleanName(raw);
-      return {
+      const m = {
         path: `users/${uid}/${key}/${i}/${name}`,
         name,
         type: f.type || "application/octet-stream",
         size: f.size
       };
+      started.push(m);
+      await uploadBytes(fileRef(storage, m.path), f, { contentType: m.type });
+      done++;
+      progress();
+      return m;
     });
 
-    for (const [i, f] of files.entries()) {
-      toast(files.length > 1 ? `올리는 중… (${i + 1}/${files.length})` : "올리는 중…");
-      await uploadBytes(fileRef(storage, meta[i].path), f, { contentType: meta[i].type });
-      uploaded.push(meta[i]);
-    }
-
-    const firstImage = files.find(isImage);
-    const thumb = firstImage ? await makeThumb(firstImage) : "";
+    const thumb = await thumbReady;
     const note = {
       text: meta.map((m) => m.name).join(", ").slice(0, 200),
       createdAt: serverTimestamp(),
@@ -736,7 +816,7 @@ async function uploadFiles(list, { pasted = false } = {}) {
       : "올리고 위젯에 고정했습니다.");
   } catch (err) {
     console.error(err);
-    deleteFiles(uploaded);
+    deleteFiles(started);
     toast("올리기 실패: " + friendly(err));
   } finally {
     uploading = false;
@@ -781,11 +861,48 @@ async function copyImage(file) {
   }
 }
 
+/** 글자 파일의 내용을 읽습니다. BOM 을 보고, 없으면 UTF-8 로 읽어 보고 깨지면 CP949(메모장 ANSI)로. */
+async function readTextFile(file) {
+  const bytes = new Uint8Array(await (await fetchFile(file)).arrayBuffer());
+  let text;
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) text = new TextDecoder("utf-16le").decode(bytes);
+  else if (bytes[0] === 0xfe && bytes[1] === 0xff) text = new TextDecoder("utf-16be").decode(bytes);
+  else {
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); // BOM 은 알아서 뗍니다
+    } catch {
+      text = new TextDecoder("euc-kr").decode(bytes);
+    }
+  }
+  if (!text || text.includes("\0")) throw new Error("글자 파일이 아닙니다");
+  return text;
+}
+
+async function copyTextFile(file) {
+  toast("받는 중…");
+  try {
+    // 받는 동안 사용자 동작이 끊기지 않도록 ClipboardItem 에 Promise 를 넘깁니다(Safari).
+    const blob = readTextFile(file).then((t) => new Blob([t], { type: "text/plain" }));
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+    } catch (err) {
+      // ClipboardItem 이 없거나 거절하면 다 받은 뒤 글자로 다시 시도합니다.
+      if (!(await copyText(await (await blob).text()))) throw err;
+    }
+    toast("파일 내용을 클립보드에 복사했습니다.");
+  } catch (err) {
+    console.error(err);
+    toast("복사에 실패했습니다. 내려받기를 이용해 주세요.");
+  }
+}
+
 async function downloadFiles(files) {
   toast(files.length > 1 ? `받는 중… (${files.length}개)` : "받는 중…");
   try {
-    for (const f of files) {
-      const url = URL.createObjectURL(await fetchFile(f));
+    // 받는 것은 여러 개를 한꺼번에, 저장은 받은 순서와 상관없이 원래 순서대로 합니다.
+    const blobs = await inParallel(files, fetchFile);
+    for (const [i, f] of files.entries()) {
+      const url = URL.createObjectURL(blobs[i]);
       const a = document.createElement("a");
       a.href = url;
       a.download = f.name;
@@ -800,6 +917,12 @@ async function downloadFiles(files) {
     toast("내려받기 실패: " + (err.code || err.message));
   }
 }
+
+/* "사진 원본으로 올리기" — 기본은 꺼짐(줄여서 빠르게). 고른 값은 이 브라우저에 기억해 둡니다. */
+$("check-original").checked = localStorage.getItem(ORIGINAL_KEY) === "1";
+$("check-original").addEventListener("change", (e) => {
+  localStorage.setItem(ORIGINAL_KEY, e.target.checked ? "1" : "0");
+});
 
 /* 첨부 버튼 */
 $("btn-attach").addEventListener("click", () => $("file-input").click());

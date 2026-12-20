@@ -8,30 +8,26 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 /**
- * 위젯 탭을 처리하는, 눈에 보이지 않는 액티비티.
+ * 위젯 탭을 처리하는 투명한 액티비티.
  *
  * Android 10(API 29)부터 포그라운드에 있지 않은 앱은 클립보드를 읽거나 쓸 수 없습니다.
  * 그래서 위젯의 PendingIntent 가 브로드캐스트가 아니라 이 투명 액티비티를 띄우고,
  * 창이 포커스를 얻은 뒤에 클립보드를 만지고 곧바로 종료합니다.
+ * 서버에서 최신 글을 받아 오느라 조금 걸리면 화면 아래에 진행 표시가 뜹니다([OverlayActivity]).
  */
-class ClipActivity : ComponentActivity() {
+class ClipActivity : OverlayActivity() {
 
     companion object {
         const val ACTION_COPY = "kr.ai.shy.postit.COPY"
         const val ACTION_SAVE_CLIPBOARD = "kr.ai.shy.postit.SAVE_CLIPBOARD"
         private const val FOCUS_TIMEOUT_MS = 3000L
-
-        /** 파일 받기가 이보다 오래 걸리면 "받는 중…" 을 띄웁니다. */
-        private const val SLOW_TOAST_MS = 700L
     }
 
     private val focused = CompletableDeferred<Unit>()
@@ -40,7 +36,10 @@ class ClipActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         when (intent?.action) {
-            ACTION_COPY -> lifecycleScope.launch { copyPinned() }
+            ACTION_COPY -> {
+                cancelOnTouchOutside()
+                lifecycleScope.launch { copyPinned() }
+            }
             ACTION_SAVE_CLIPBOARD -> lifecycleScope.launch { saveClipboard() }
             else -> finish()
         }
@@ -68,6 +67,7 @@ class ClipActivity : ComponentActivity() {
 
     private suspend fun copyPinned() {
         // 표시된 내용이 조금 오래됐더라도 복사되는 것은 항상 최신이도록 먼저 받아 옵니다.
+        status(getString(R.string.checking_latest))
         val state = Repo.syncWidgetState(applicationContext)
         PostItWidget.renderAll(applicationContext)
         awaitFocus()
@@ -93,6 +93,7 @@ class ClipActivity : ComponentActivity() {
 
     /**
      * 사진·파일 글: 파일을 기기에 받아 두고 content:// 주소로 클립보드에 넣습니다.
+     * 글자 파일(txt 등) 하나면 내용을 글자로 넣습니다([NoteFiles.copyClip]).
      * 오프라인이면 전에 받아 둔 파일이 다 있을 때만 그것을 씁니다.
      */
     private suspend fun copyFiles(state: WidgetState) {
@@ -100,17 +101,13 @@ class ClipActivity : ComponentActivity() {
         val locals: List<File>? = if (state.stale) {
             NoteFiles.cached(this, state.noteId, state.files)
         } else {
-            // 금방 끝나면 토스트 없이, 오래 걸릴 때만 "받는 중…" 을 보여 줍니다.
-            val slow = lifecycleScope.launch {
-                delay(SLOW_TOAST_MS)
-                Toast.makeText(this@ClipActivity, R.string.downloading, Toast.LENGTH_SHORT).show()
-            }
-            try {
-                runCatching { NoteFiles.download(this, state.noteId, state.files) }.getOrNull()
-                    ?: NoteFiles.cached(this, state.noteId, state.files)?.also { fromCache = true }
-            } finally {
-                slow.cancel()
-            }
+            // 미리 받아 둔 파일이 있으면 바로 끝나고, 없으면 받는 동안 진행 상황을 보여 줍니다.
+            runCatching {
+                NoteFiles.download(this, state.noteId, state.files) {
+                    status(getString(R.string.downloading_percent, it))
+                }
+            }.getOrNull()
+                ?: NoteFiles.cached(this, state.noteId, state.files)?.also { fromCache = true }
         }
 
         if (locals == null) {
@@ -119,8 +116,7 @@ class ClipActivity : ComponentActivity() {
             return
         }
 
-        val uris = NoteFiles.contentUris(this, locals)
-        clipboard().setPrimaryClip(NoteFiles.clipOf(this, getString(R.string.app_name), uris))
+        clipboard().setPrimaryClip(NoteFiles.copyClip(this, getString(R.string.app_name), state.files, locals))
         // 최신 파일을 받지 못했으면 시스템 알림과 상관없이 꼭 알려 줍니다.
         if (fromCache) Toast.makeText(this, R.string.copied_files_stale, Toast.LENGTH_LONG).show()
         else toastUnlessSystemShows(getString(R.string.copied))
@@ -135,6 +131,7 @@ class ClipActivity : ComponentActivity() {
             finish()
             return
         }
+        status(getString(R.string.saving))
 
         val clip = clipboard().primaryClip?.takeIf { it.itemCount > 0 }
 
@@ -174,9 +171,11 @@ class ClipActivity : ComponentActivity() {
     }
 
     private suspend fun saveFiles(uid: String, uris: List<Uri>) {
-        Toast.makeText(this, R.string.uploading, Toast.LENGTH_SHORT).show()
+        status(getString(R.string.uploading))
         try {
-            Repo.addFileNote(applicationContext, uid, uris)
+            Repo.addFileNote(applicationContext, uid, uris) {
+                status(getString(R.string.uploading_percent, it.percent))
+            }
             Toast.makeText(this, R.string.saved, Toast.LENGTH_SHORT).show()
             Repo.syncWidgetState(applicationContext)
             PostItWidget.renderAll(applicationContext)
